@@ -488,6 +488,7 @@ private class SpeechSetup(private val context: Context, private val preferredTag
      */
     suspend fun loadedModel(install: Boolean): LoadedSpeech {
         val (language, onDevice, isInstallFallback) = setup(install)
+        AppLog.voice.info("dictation_language lang=${language} onDevice=${if (onDevice) 1 else 0}")
         return withContext(Dispatchers.Main) {
             val recognizer = if (onDevice) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
