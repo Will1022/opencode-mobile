@@ -595,7 +595,9 @@ private class SpeechSetup(private val context: Context, private val preferredTag
     }
 
     private fun bestLocale(supported: List<String>?, preferred: String?): String {
-        val wanted = listOfNotNull(preferred?.takeIf { it.isNotBlank() }, Locale.getDefault().toLanguageTag())
+        val explicit = preferred?.takeIf { it.isNotBlank() }
+        if (explicit != null) return explicit
+        val wanted = listOf(Locale.getDefault().toLanguageTag())
         if (supported == null) return wanted.first()
         for (tag in wanted) {
             if (supported.any { it.equals(tag, ignoreCase = true) }) return tag
@@ -671,7 +673,7 @@ private class LoadedSpeech(
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice)
             .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, read)
             .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
             .putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
