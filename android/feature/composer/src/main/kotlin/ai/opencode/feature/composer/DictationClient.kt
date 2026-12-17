@@ -506,28 +506,23 @@ private class SpeechSetup(private val context: Context, private val preferredTag
         val preferred = preferredTag()
         resolved?.takeIf { it.preferred == preferred }?.let { return it }
         val onDevice = withContext(Dispatchers.Main) { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
-        val available = withContext(Dispatchers.Main) { SpeechRecognizer.isRecognitionAvailable(context) }
-        if (!onDevice && !available) throw DictationError.LocaleUnsupported()
-        val support = withTimeoutOrNull(INSTALL_WAIT) { support(onDevice) }
+        if (!onDevice) throw DictationError.LocaleUnsupported()
+        val support = withTimeoutOrNull(INSTALL_WAIT) { support(onDevice = true) }
         val installedOnDevice = support?.installedOnDeviceLanguages.orEmpty()
-        val onDeviceLanguages = installedOnDevice + support?.pendingOnDeviceLanguages.orEmpty() + support?.supportedOnDeviceLanguages.orEmpty()
-        val supported = when {
-            support == null -> null
-            onDevice && available -> onDeviceLanguages + support.onlineLanguages
-            onDevice -> onDeviceLanguages
-            else -> support.onlineLanguages + installedOnDevice
-        }
+        val supported = installedOnDevice + support?.pendingOnDeviceLanguages.orEmpty() + support?.supportedOnDeviceLanguages.orEmpty()
         val language = bestLocale(supported, preferred)
-        val onDeviceLanguage = support == null || onDeviceLanguages.any { it.equals(language, ignoreCase = true) }
-        val needsInstall = onDevice && onDeviceLanguage && language == "en" && installedOnDevice.none { it.equals(language, ignoreCase = true) }
+        val hasModel = installedOnDevice.any {
+            it.equals(language, ignoreCase = true) || Locale.forLanguageTag(it).language == language
+        }
+        val needsInstall = !hasModel
         // Warming up never downloads: `triggerModelDownload` shows a system
         // dialog, which belongs to the press that needs the language.
         if (needsInstall && !install) throw DictationModelNotInstalled()
         val installed = !needsInstall || withTimeoutOrNull(INSTALL_WAIT) {
             install(language) ?: awaitInstalled(language)
         } == true
-        if (!installed && !available) throw DictationError.LocaleUnsupported()
-        val result = Language(language, onDevice = installed && onDevice && onDeviceLanguage && language == "en", isInstallFallback = !installed, preferred = preferred)
+        if (!installed) throw DictationError.LocaleUnsupported()
+        val result = Language(language, onDevice = true, isInstallFallback = false, preferred = preferred)
         resolved = result
         result
     }
@@ -585,7 +580,9 @@ private class SpeechSetup(private val context: Context, private val preferredTag
             val elapsed = (SystemClock.uptimeMillis() - started).milliseconds
             delay(INSTALL_POLL)
             val support = support(onDevice = true) ?: break
-            if (support.installedOnDeviceLanguages.any { it.equals(language, ignoreCase = true) }) {
+            if (support.installedOnDeviceLanguages.any {
+                it.equals(language, ignoreCase = true) || Locale.forLanguageTag(it).language == language
+            }) {
                 AppLog.voice.info("dictation_language_installed waited=${elapsed.inWholeMilliseconds}ms")
                 return true
             }
