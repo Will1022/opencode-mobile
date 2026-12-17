@@ -8,6 +8,7 @@ import ai.opencode.core.log.AppLog
 import ai.opencode.core.strings.localized
 import ai.opencode.feature.voice.AudioSessionGeneration
 import android.Manifest
+import android.app.LocaleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -250,7 +251,7 @@ class DictationEngine(
 ) {
     companion object {
         fun live(context: Context, audio: DictationAudio, permission: DictationPermissionClient): DictationEngine {
-            val speech = SpeechSetup(context.applicationContext)
+            val speech = SpeechSetup(context.applicationContext, preferredTag = { appLanguageTag(context) })
             return DictationEngine(
                 isPermissionGranted = {
                     context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -461,14 +462,21 @@ class BufferConverter(private val source: DictationAudioFormat, target: Dictatio
     }
 }
 
+/** The language picked in Settings › Language, not the JVM default, which needn't follow per-app locales. */
+private fun appLanguageTag(context: Context): String? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+    val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales ?: return null
+    return if (locales.isEmpty) null else locales[0].toLanguageTag()
+}
+
 /**
  * The recognizer's language, install and kind (on-device or not), resolved once.
  * Every recognizer call runs on the main thread, as `SpeechRecognizer` requires.
  */
-private class SpeechSetup(private val context: Context) {
+private class SpeechSetup(private val context: Context, private val preferredTag: () -> String?) {
     private val mutex = Mutex()
 
-    private data class Language(val tag: String, val onDevice: Boolean, val isInstallFallback: Boolean)
+    private data class Language(val tag: String, val onDevice: Boolean, val isInstallFallback: Boolean, val preferred: String?)
     private var resolved: Language? = null
 
     /**
@@ -493,18 +501,23 @@ private class SpeechSetup(private val context: Context) {
      * failure isn't kept, so a later attempt retries.
      */
     private suspend fun setup(install: Boolean): Language = mutex.withLock {
-        resolved?.let { return it }
+        val preferred = preferredTag()
+        resolved?.takeIf { it.preferred == preferred }?.let { return it }
         val onDevice = withContext(Dispatchers.Main) { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
         val available = withContext(Dispatchers.Main) { SpeechRecognizer.isRecognitionAvailable(context) }
         if (!onDevice && !available) throw DictationError.LocaleUnsupported()
         val support = withTimeoutOrNull(INSTALL_WAIT) { support(onDevice) }
+        val installedOnDevice = support?.installedOnDeviceLanguages.orEmpty()
+        val onDeviceLanguages = installedOnDevice + support?.pendingOnDeviceLanguages.orEmpty() + support?.supportedOnDeviceLanguages.orEmpty()
         val supported = when {
             support == null -> null
-            onDevice -> support.installedOnDeviceLanguages + support.pendingOnDeviceLanguages + support.supportedOnDeviceLanguages
-            else -> support.onlineLanguages + support.installedOnDeviceLanguages
+            onDevice && available -> onDeviceLanguages + support.onlineLanguages
+            onDevice -> onDeviceLanguages
+            else -> support.onlineLanguages + installedOnDevice
         }
-        val language = bestLocale(supported)
-        val needsInstall = onDevice && support != null && language !in support.installedOnDeviceLanguages
+        val language = bestLocale(supported, preferred)
+        val onDeviceLanguage = support == null || onDeviceLanguages.any { it.equals(language, ignoreCase = true) }
+        val needsInstall = onDevice && onDeviceLanguage && installedOnDevice.none { it.equals(language, ignoreCase = true) }
         // Warming up never downloads: `triggerModelDownload` shows a system
         // dialog, which belongs to the press that needs the language.
         if (needsInstall && !install) throw DictationModelNotInstalled()
@@ -512,7 +525,7 @@ private class SpeechSetup(private val context: Context) {
             install(language) ?: awaitInstalled(language)
         } == true
         if (!installed && !available) throw DictationError.LocaleUnsupported()
-        val result = Language(language, onDevice = installed && onDevice, isInstallFallback = !installed)
+        val result = Language(language, onDevice = installed && onDevice && onDeviceLanguage, isInstallFallback = !installed, preferred = preferred)
         resolved = result
         result
     }
@@ -581,12 +594,16 @@ private class SpeechSetup(private val context: Context) {
         return false
     }
 
-    private fun bestLocale(supported: List<String>?): String {
-        val current = Locale.getDefault()
-        val tag = current.toLanguageTag()
-        if (supported == null) return tag
-        if (supported.any { it.equals(tag, ignoreCase = true) }) return tag
-        supported.firstOrNull { Locale.forLanguageTag(it).language == current.language }?.let { return it }
+    private fun bestLocale(supported: List<String>?, preferred: String?): String {
+        val wanted = listOfNotNull(preferred?.takeIf { it.isNotBlank() }, Locale.getDefault().toLanguageTag())
+        if (supported == null) return wanted.first()
+        for (tag in wanted) {
+            if (supported.any { it.equals(tag, ignoreCase = true) }) return tag
+        }
+        for (tag in wanted) {
+            val language = Locale.forLanguageTag(tag).language
+            supported.firstOrNull { Locale.forLanguageTag(it).language == language }?.let { return it }
+        }
         return supported.firstOrNull { it.equals("en-US", ignoreCase = true) } ?: throw DictationError.LocaleUnsupported()
     }
 
